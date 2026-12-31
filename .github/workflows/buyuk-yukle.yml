@@ -1,0 +1,58 @@
+# Büyük dosyayı sürüm sayfasına koyar. "buyuk-yukle" dalına gönderim gelince çalışır.
+# Dalda şunlar olur: parca/000, parca/001 ... ; surum.json (surum, dosya, md5, boyut, sha256, adres);
+# surum.txt (eski oyunlar için); notlar.txt; bir de deneme dosyası varsa sürüm yayımlanmaz, taslakta denenip silinir.
+name: buyuk-yukle
+on:
+  push:
+    branches: [buyuk-yukle]
+permissions:
+  contents: write
+concurrency: buyuk-yukle
+jobs:
+  yukle:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Birleştir ve denetle
+        run: |
+          set -euo pipefail
+          al() { jq -er ".$1" surum.json; }
+          SURUM=$(al surum); DOSYA=$(al dosya); MD5=$(al md5); BOYUT=$(al boyut); SHA=$(al sha256)
+          [[ $SURUM =~ ^s[0-9]+$ ]] || { echo "::error::sürüm adı bozuk"; exit 1; }
+          [[ $DOSYA =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "::error::dosya adı bozuk"; exit 1; }
+          [ "$(al adres)" = "https://github.com/$GH_REPO/releases/download/$SURUM/$DOSYA" ] || { echo "::error::adres tutmuyor"; exit 1; }
+          mkdir cikti
+          cat parca/[0-9][0-9][0-9] > "cikti/$DOSYA"
+          rm -rf parca
+          [ "$(stat -c %s "cikti/$DOSYA")" = "$BOYUT" ] || { echo "::error::boyut tutmadı"; exit 1; }
+          echo "$MD5  cikti/$DOSYA" | md5sum -c -
+          echo "$SHA  cikti/$DOSYA" | sha256sum -c -
+          cp surum.json surum.txt cikti/
+          { echo "SURUM=$SURUM"; echo "DOSYA=$DOSYA"; echo "MD5=$MD5"; } >> "$GITHUB_ENV"
+      - name: Sürüm sayfasını aç
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin "refs/tags/$SURUM" > /dev/null; then echo "::error::$SURUM zaten var"; exit 1; fi
+          ETIKET=$SURUM; [ ! -f deneme ] || ETIKET="deneme-$GITHUB_RUN_ID"
+          # Taslağı kimse görmez: dosyalar tamamlanmadan oyunculara yarım sürüm gitmez.
+          echo "TASLAK=$ETIKET" >> "$GITHUB_ENV"
+          gh release create "$ETIKET" cikti/* --draft --target main --title "Son Kilit, sürüm ${SURUM#s}" --notes-file notlar.txt
+          mkdir geri
+          gh release download "$ETIKET" -p "$DOSYA" -D geri
+          echo "$MD5  geri/$DOSYA" | md5sum -c -
+          if [ -f deneme ]; then echo "Deneme tamam, yayımlanmadı"; exit 0; fi
+          gh release edit "$ETIKET" --draft=false --latest
+          echo "TASLAK=" >> "$GITHUB_ENV"
+      - name: Yarım kalan ya da deneme taslağını sil
+        if: always()
+        run: |
+          [ -z "${TASLAK:-}" ] && exit 0
+          [ "$(gh release view "$TASLAK" --json isDraft --jq .isDraft)" != true ] || gh release delete "$TASLAK" --yes
+      - name: Geçici dalı sil
+        if: always()
+        run: git push --force-with-lease="buyuk-yukle:$GITHUB_SHA" origin :buyuk-yukle
