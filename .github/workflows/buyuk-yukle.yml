@@ -46,13 +46,27 @@ jobs:
           gh release download "$ETIKET" -p "$DOSYA" -D geri
           echo "$MD5  geri/$DOSYA" | md5sum -c -
           if [ -f deneme ]; then echo "Deneme tamam, yayımlanmadı"; exit 0; fi
-          gh release edit "$ETIKET" --draft=false --latest
+          # GitHub arada bir anlık hata (500) verir; yeniden dene
+          for i in 1 2 3 4 5; do
+            gh release edit "$ETIKET" --draft=false --latest && break
+            [ $i -lt 5 ] || exit 1
+            sleep 10
+          done
           echo "TASLAK=" >> "$GITHUB_ENV"
       - name: Yarım kalan ya da deneme taslağını sil
         if: always()
         run: |
           [ -z "${TASLAK:-}" ] && exit 0
-          [ "$(gh release view "$TASLAK" --json isDraft --jq .isDraft)" != true ] || gh release delete "$TASLAK" --yes
+          for i in 1 2 3 4 5; do
+            if D=$(gh release view "$TASLAK" --json isDraft --jq .isDraft 2>&1); then
+              [ "$D" = true ] || exit 0
+              ! gh release delete "$TASLAK" --yes || exit 0
+            else
+              [[ $D != *"release not found"* ]] || exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::taslak silinemedi: $TASLAK"; exit 1
       - name: Geçici dalı sil
         if: always()
         run: git push --force-with-lease="buyuk-yukle:$GITHUB_SHA" origin :buyuk-yukle
